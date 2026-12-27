@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.YashkumarNavadiya/burpsuite-mcp",
+  "title": "Burp Suite MCP",
+  "description": "Token-efficient MCP server for Burp Suite Pro & Enterprise scan orchestration and issue triage.",
+  "repository": {
+    "url": "https://github.com/YashkumarNavadiya/burpsuite-mcp",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "burpsuite-mcp",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

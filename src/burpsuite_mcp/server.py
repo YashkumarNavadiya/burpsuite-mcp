@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+import json
+import logging
+import os
+import ssl
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+logger = logging.getLogger("burpsuite_mcp")
+
+
+def _tool(name: str, description: str, properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
+    schema: dict[str, Any] = {"type": "object", "properties": properties}
+    if required:
+        schema["required"] = required
+    return {"name": name, "description": description, "inputSchema": schema}
+
+
+TOOLS: list[dict[str, Any]] = [
+    _tool("burp_status", "Check Burp Suite REST API connectivity and issue definitions count", {}),
+    _tool(
+        "burp_scan",
+        "Manage scans & issues: start_scan, scan_status, scan_issues, knowledge_base",
+        {
+            "action": {"type": "string", "enum": ["start_scan", "scan_status", "scan_issues", "knowledge_base"]},
+            "params": {"type": "object", "default": {}},
+        },
+        ["action"],
+    ),
+    _tool(
+        "burp_batch",
+        "Execute multiple burp_scan steps in one MCP call",
+        {"steps": {"type": "array", "items": {"type": "object"}}},
+        ["steps"],
+    ),
+]
+
+
+def _get_config() -> tuple[str, dict[str, str], ssl.SSLContext]:
+    base_url = os.environ.get("BURP_API_URL", "http://127.0.0.1:1337").strip().rstrip("/")
+    if not (base_url.startswith("https://") or base_url.startswith("http://")):
+        raise ValueError("BURP_API_URL must start with http:// or https://")
+    api_key = os.environ.get("BURP_API_KEY", "").strip()
+    headers = {"Accept": "application/json", "Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = api_key
+    verify = os.environ.get("BURP_VERIFY_SSL", "true").strip().lower() not in ("0", "false", "no")
+    ctx = ssl.create_default_context()
+    if not verify:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return base_url, headers, ctx
+
+
+def _burp_request(path: str, method: str = "GET", payload: dict[str, Any] | None = None) -> tuple[Any, dict[str, str]]:
+    base_url, headers, ctx = _get_config()
+    url = f"{base_url}{path}"
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)  # nosec B310 - validated http/https scheme
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=60) as resp:  # nosec B310
+            raw = resp.read().decode("utf-8").strip()
+            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+            return (json.loads(raw) if raw else {}), resp_headers
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")[:500]
+        raise RuntimeError(f"Burp REST HTTP {exc.code}: {body}") from exc
+
+
+def _dispatch_tool(name: str, args: dict[str, Any]) -> Any:
+    if name == "burp_status":
+        defs, _ = _burp_request("/v0.1/knowledge_base/issue_definitions")
+        return {"connected": True, "issue_definitions": len(defs) if isinstance(defs, list) else 0}
+
+    if name == "burp_scan":
+        act = args["action"]
+        p = args.get("params", {})
+        if act == "start_scan":
+            urls = p.get("urls")
+            if not urls or not isinstance(urls, list):
+                raise ValueError("params.urls must be a non-empty list of target URLs")
+            body: dict[str, Any] = {"urls": urls}
+            if "scan_configurations" in p:
+                body["scan_configurations"] = p["scan_configurations"]
+            if "scope" in p:
+                body["scope"] = p["scope"]
+            _, hdrs = _burp_request("/v0.1/scan", method="POST", payload=body)
+            return {"status": "started", "task_id": hdrs.get("location"), "urls": urls}
+
+        if act == "scan_status":
+            tid = urllib.parse.quote(str(p["task_id"]), safe="")
+            data, _ = _burp_request(f"/v0.1/scan/{tid}")
+            return {
+                "task_id": p["task_id"],
+                "scan_status": data.get("scan_status"),
+                "scan_metrics": data.get("scan_metrics"),
+                "issue_count": len(data.get("issue_events", [])),
+            }
+
+        if act == "scan_issues":
+            tid = urllib.parse.quote(str(p["task_id"]), safe="")
+            data, _ = _burp_request(f"/v0.1/scan/{tid}")
+            events = data.get("issue_events", [])
+            sev = str(p.get("severity", "")).lower()
+            issues = []
+            for ev in events:
+                iss = ev.get("issue", {})
+                if sev and str(iss.get("severity", "")).lower() != sev:
+                    continue
+                issues.append({
+                    "name": iss.get("name"),
+                    "severity": iss.get("severity"),
+                    "confidence": iss.get("confidence"),
+                    "origin": iss.get("origin"),
+                    "path": iss.get("path"),
+                })
+            return {"task_id": p["task_id"], "count": len(issues), "issues": issues[:100]}
+
+        if act == "knowledge_base":
+            defs, _ = _burp_request("/v0.1/knowledge_base/issue_definitions")
+            limit = int(p.get("limit", 50))
+            return {"total": len(defs), "definitions": defs[:limit]}
+
+        raise ValueError(f"Unknown scan action: {act}")
+
+    if name == "burp_batch":
+        results = []
+        for idx, step in enumerate(args.get("steps", [])):
+            tname = step.get("tool", "")
+            if tname == "burp_batch":
+                raise ValueError("Nested burp_batch not allowed")
+            results.append({"step": idx, "tool": tname, "result": _dispatch_tool(tname, step.get("args", {}))})
+        return {"completed": len(results), "results": results}
+
+    raise ValueError(f"Unknown tool: {name}")
+
+
+def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
+    req_id = req.get("id")
+    method = req.get("method")
+    if method == "notifications/initialized":
+        return None
+    if method == "initialize":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}, "prompts": {}, "resources": {}}, "serverInfo": {"name": "burpsuite-mcp", "version": "0.1.0"}}}
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+    if method == "prompts/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"prompts": [{"name": "triage_scan", "description": "Fetch scan status and high-severity issues from Burp Suite", "arguments": [{"name": "task_id", "required": True}]}]}}
+    if method == "resources/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"resources": [{"uri": "burp://capabilities", "name": "Burp Suite MCP Capabilities", "mimeType": "application/json"}]}}
+    if method == "resources/read":
+        uri = str((req.get("params") or {}).get("uri") or "")
+        if uri == "burp://capabilities":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps({"tools": [t["name"] for t in TOOLS]})}]}}
+        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": f"Unknown resource: {uri}"}}
+    if method == "tools/call":
+        params = req.get("params", {})
+        try:
+            res = _dispatch_tool(params.get("name", ""), params.get("arguments", {}))
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": json.dumps(res, indent=2)}]}}
+        except Exception as exc:
+            logger.exception("Tool failed")
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"isError": True, "content": [{"type": "text", "text": f"{type(exc).__name__}: {exc}"}]}}
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+
+
+def main() -> None:
+    logging.basicConfig(stream=sys.stderr, level=getattr(logging, os.environ.get("LOG_LEVEL", "WARNING").upper(), logging.WARNING))
+    for line in sys.stdin:
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            req = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}) + "\n")
+            sys.stdout.flush()
+            continue
+        resp = handle_rpc_request(req)
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()
