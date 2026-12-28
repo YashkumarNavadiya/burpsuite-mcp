@@ -24,9 +24,12 @@ TOOLS: list[dict[str, Any]] = [
     _tool("burp_status", "Check Burp Suite REST API connectivity and issue definitions count", {}),
     _tool(
         "burp_scan",
-        "Manage scans & issues: start_scan, scan_status, scan_issues, knowledge_base",
+        "Manage scans, configs & issues: start_scan, scan_status, stop_scan, scan_issues, scan_report, list_scan_configs, knowledge_base",
         {
-            "action": {"type": "string", "enum": ["start_scan", "scan_status", "scan_issues", "knowledge_base"]},
+            "action": {
+                "type": "string",
+                "enum": ["start_scan", "scan_status", "stop_scan", "scan_issues", "scan_report", "list_scan_configs", "knowledge_base"],
+            },
             "params": {"type": "object", "default": {}},
         },
         ["action"],
@@ -65,7 +68,12 @@ def _burp_request(path: str, method: str = "GET", payload: dict[str, Any] | None
         with urllib.request.urlopen(req, context=ctx, timeout=60) as resp:  # nosec B310
             raw = resp.read().decode("utf-8").strip()
             resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-            return (json.loads(raw) if raw else {}), resp_headers
+            if not raw:
+                return {}, resp_headers
+            try:
+                return json.loads(raw), resp_headers
+            except json.JSONDecodeError:
+                return {"text": raw}, resp_headers
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")[:500]
         raise RuntimeError(f"Burp REST HTTP {exc.code}: {body}") from exc
@@ -101,6 +109,11 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> Any:
                 "issue_count": len(data.get("issue_events", [])),
             }
 
+        if act == "stop_scan":
+            tid = urllib.parse.quote(str(p["task_id"]), safe="")
+            _burp_request(f"/v0.1/scan/{tid}", method="DELETE")
+            return {"task_id": p["task_id"], "status": "stopped"}
+
         if act == "scan_issues":
             tid = urllib.parse.quote(str(p["task_id"]), safe="")
             data, _ = _burp_request(f"/v0.1/scan/{tid}")
@@ -119,6 +132,20 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> Any:
                     "path": iss.get("path"),
                 })
             return {"task_id": p["task_id"], "count": len(issues), "issues": issues[:100]}
+
+        if act == "scan_report":
+            tid = urllib.parse.quote(str(p["task_id"]), safe="")
+            data, _ = _burp_request(f"/v0.1/scan/{tid}")
+            events = data.get("issue_events", [])
+            by_sev: dict[str, int] = {}
+            for ev in events:
+                s = str(ev.get("issue", {}).get("severity", "info")).lower()
+                by_sev[s] = by_sev.get(s, 0) + 1
+            return {"task_id": p["task_id"], "scan_status": data.get("scan_status"), "severity_counts": by_sev, "total_issues": len(events)}
+
+        if act == "list_scan_configs":
+            data, _ = _burp_request("/v0.1/scan_configurations")
+            return {"configurations": data}
 
         if act == "knowledge_base":
             defs, _ = _burp_request("/v0.1/knowledge_base/issue_definitions")
@@ -145,7 +172,7 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
     if method == "notifications/initialized":
         return None
     if method == "initialize":
-        return {"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}, "prompts": {}, "resources": {}}, "serverInfo": {"name": "burpsuite-mcp", "version": "0.1.0"}}}
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}, "prompts": {}, "resources": {}}, "serverInfo": {"name": "burpsuite-mcp", "version": "0.2.0"}}}
     if method == "tools/list":
         return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
     if method == "prompts/list":
