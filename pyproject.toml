@@ -16,5 +16,10 @@ dependencies = []
 [project.scripts]
 burpsuite-mcp = "burpsuite_mcp.server:main"
 
+[project.urls]
+Homepage = "https://mcprush.com/yashkumarnavadiya/burp-suite-mcp"
+Repository = "https://github.com/YashkumarNavadiya/burpsuite-mcp"
+Issues = "https://github.com/YashkumarNavadiya/burpsuite-mcp/issues"
+
 [tool.setuptools.packages.find]
 where = ["src"]
