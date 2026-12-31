@@ -15,7 +15,27 @@
       "version": "0.2.0",
       "transport": {
         "type": "stdio"
-      }
+      },
+      "environmentVariables": [
+        {
+          "name": "BURP_API_KEY",
+          "description": "Configuration value for BURP_API_KEY",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "BURP_API_URL",
+          "description": "Configuration value for BURP_API_URL",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "BURP_VERIFY_SSL",
+          "description": "Configuration value for BURP_VERIFY_SSL",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
     }
   ]
 }

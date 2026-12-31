@@ -13,33 +13,61 @@ from typing import Any
 logger = logging.getLogger("burpsuite_mcp")
 
 
-def _tool(name: str, description: str, properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
-    schema: dict[str, Any] = {"type": "object", "properties": properties}
-    if required:
-        schema["required"] = required
-    return {"name": name, "description": description, "inputSchema": schema}
-
-
 TOOLS: list[dict[str, Any]] = [
-    _tool("burp_status", "Check Burp Suite REST API connectivity and issue definitions count", {}),
-    _tool(
-        "burp_scan",
-        "Manage scans, configs & issues: start_scan, scan_status, stop_scan, scan_issues, scan_report, list_scan_configs, knowledge_base",
-        {
-            "action": {
-                "type": "string",
-                "enum": ["start_scan", "scan_status", "stop_scan", "scan_issues", "scan_report", "list_scan_configs", "knowledge_base"],
+    {
+        "name": "burp_status",
+        "description": "Check Burp Suite REST API connectivity and issue definitions count",
+        "inputSchema": {
+            "type": "object",
+            "properties": {}
+        }
+    },
+    {
+        "name": "burp_scan",
+        "description": "Manage scans, configs & issues: start_scan, scan_status, stop_scan, scan_issues, scan_report, list_scan_configs, knowledge_base",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "start_scan",
+                        "scan_status",
+                        "stop_scan",
+                        "scan_issues",
+                        "scan_report",
+                        "list_scan_configs",
+                        "knowledge_base"
+                    ]
+                },
+                "params": {
+                    "type": "object",
+                    "default": {}
+                }
             },
-            "params": {"type": "object", "default": {}},
-        },
-        ["action"],
-    ),
-    _tool(
-        "burp_batch",
-        "Execute multiple burp_scan steps in one MCP call",
-        {"steps": {"type": "array", "items": {"type": "object"}}},
-        ["steps"],
-    ),
+            "required": [
+                "action"
+            ]
+        }
+    },
+    {
+        "name": "burp_batch",
+        "description": "Execute multiple burp_scan steps in one MCP call",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object"
+                    }
+                }
+            },
+            "required": [
+                "steps"
+            ]
+        }
+    }
 ]
 
 
