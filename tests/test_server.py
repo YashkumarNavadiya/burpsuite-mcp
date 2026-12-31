@@ -5,7 +5,7 @@ from burpsuite_mcp.server import TOOLS, handle_rpc_request
 
 
 def test_burp_mocked_rest():
-    assert len(TOOLS) == 3
+    assert len(TOOLS) == 4
     os.environ["BURP_API_URL"] = "http://127.0.0.1:1337"
     mock_resp = MagicMock()
     mock_resp.__enter__.return_value = mock_resp
